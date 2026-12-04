@@ -105,6 +105,10 @@ async def bearer_auth_middleware(request: Request, call_next):
     if request.url.path in _PUBLIC_PATHS:
         return await call_next(request)
 
+    # CORS ön isteği (OPTIONS) Authorization başlığı taşımaz; tarayıcı istemcileri için geçir.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
     auth = request.headers.get("authorization") or request.headers.get("Authorization") or ""
     scheme, _, token = auth.partition(" ")
     if scheme.lower() != "bearer" or token.strip() != _EXPECTED_TOKEN:
