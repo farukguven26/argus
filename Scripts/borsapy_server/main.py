@@ -569,6 +569,76 @@ async def crypto_current(pair: str):
 
 
 # ---------------------------------------------------------------------------
+# Fund - TEFAS yatırım fonları
+# ---------------------------------------------------------------------------
+# TEFAS v2 API (fonFiyatBilgiGetir) doğrudan çağrılır: eski /api/DB uçları ve
+# fundturkey.com.tr artık 404 dönüyor. Tarayıcılar TEFAS'a CORS nedeniyle
+# erişemediği için web istemcileri (ör. Güven Portföy HTML) bu uçları kullanır.
+
+_TEFAS_PRICE_URL = "https://www.tefas.gov.tr/api/funds/fonFiyatBilgiGetir"
+# API yalnızca bu dönem kodlarını (ay) kabul eder; diğer değerler boş liste döner.
+_TEFAS_PERIODS = {"1mo": 1, "3mo": 3, "6mo": 6, "1y": 12, "3y": 36, "5y": 60}
+
+
+def _tefas_prices(code: str, periyod: int) -> list[dict]:
+    import json
+    body = json.dumps({"fonKodu": code, "dil": "TR", "periyod": periyod}).encode()
+    req = urllib.request.Request(
+        _TEFAS_PRICE_URL,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    rows = (data or {}).get("resultList") or []
+    out = []
+    for r in rows:
+        price = safe_val(r.get("fiyat"))
+        if r.get("tarih") and isinstance(price, (int, float)) and price > 0:
+            out.append({"date": str(r["tarih"])[:10], "price": price, "name": r.get("fonUnvan")})
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def _fund_code(code: str) -> str:
+    c = code.strip().upper()
+    if not c.isalnum() or len(c) > 6:
+        raise HTTPException(status_code=400, detail="Geçersiz fon kodu")
+    return c
+
+
+@app.get("/fund/{code}")
+async def fund_current(code: str):
+    c = _fund_code(code)
+    try:
+        rows = await asyncio.to_thread(_tefas_prices, c, 1)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"TEFAS hatası: {e}")
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"{c} için TEFAS fiyatı bulunamadı")
+    last = rows[-1]
+    return {"code": c, "name": last.get("name"), "date": last["date"], "price": last["price"], "timestamp": datetime.now().isoformat()}
+
+
+@app.get("/fund/{code}/history")
+async def fund_history(code: str, period: str = Query("1y")):
+    c = _fund_code(code)
+    periyod = _TEFAS_PERIODS.get(period)
+    if periyod is None:
+        raise HTTPException(status_code=400, detail=f"period şunlardan biri olmalı: {', '.join(_TEFAS_PERIODS)}")
+    try:
+        rows = await asyncio.to_thread(_tefas_prices, c, periyod)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"TEFAS hatası: {e}")
+    return {"code": c, "period": period, "prices": [{"date": r["date"], "price": r["price"]} for r in rows]}
+
+
+# ---------------------------------------------------------------------------
 # Multi-ticker download
 # ---------------------------------------------------------------------------
 
